@@ -11,7 +11,8 @@
     "serve": "node dist/index.js",
     "test": "npm run test:manager",
     "test:manager": "tsx scripts/test-manager.ts",
-    "test:auth": "tsx scripts/test-auth.ts"
+    "test:auth": "tsx scripts/test-auth.ts",
+    "test:deposit": "tsx scripts/test-deposit.ts"
   },
   "keywords": [
     "projects.co.id",

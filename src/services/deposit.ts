@@ -46,19 +46,8 @@ async function emptyCart(page: Page): Promise<void> {
 }
 
 async function findLatestOrderId(page: Page): Promise<string | null> {
-  await page.goto(BASE_URL + 'user/my_orders', { timeout: 30_000 });
-  await page.waitForTimeout(2_000);
-  // Orders are sorted ASC — last links are newest; iterate bottom-up
-  const links = await page.locator('a[href*="/view/"]').all();
-  for (let i = links.length - 1; i >= 0; i--) {
-    const href = await links[i].getAttribute('href') || '';
-    const text = await links[i].innerText();
-    const m = href.match(/\/view\/([a-z0-9]+)\/\1/);
-    if (m && text.trim() === m[1]) {
-      return m[1];
-    }
-  }
-  return null;
+  const codes = await collectRecentTrackCodes(page, 20);
+  return codes[0] ?? null;
 }
 
 function extractPaymentDetails(html: string, pageText: string): DepositResult {
@@ -106,28 +95,52 @@ function extractPaymentDetails(html: string, pageText: string): DepositResult {
   return { track_code: '', amount_to_transfer: amountToPay, unique_code: uniqueCode, deadline, banks };
 }
 
-// ─── dedup ───────────────────────────────────────────────────────────────
-
-async function findPendingOrderByAmount(page: Page, amount: number): Promise<string | null> {
+async function collectRecentTrackCodes(page: Page, limit: number): Promise<string[]> {
   await page.goto(BASE_URL + 'user/my_orders', { timeout: 30_000 });
   await page.waitForTimeout(2_000);
 
-  const links = await page.locator('a[href*="/view/"]').all();
-  // ponytail: checks up to 10 most recent orders; bump if users have >10 pending deposits
-  for (let i = Math.min(links.length, 10) - 1; i >= 0; i--) {
-    const href = await links[i].getAttribute('href') || '';
-    const m = href.match(/\/view\/([a-z0-9]+)\/\1/);
-    if (!m) continue;
+  const hrefs = await page.locator('a[href*="/view/"]').evaluateAll((anchors) =>
+    anchors.map((a) => (a as HTMLAnchorElement).getAttribute('href') || ''),
+  );
 
-    const trackCode = m[1];
+  const codes: string[] = [];
+  for (let i = hrefs.length - 1; i >= 0 && codes.length < limit; i--) {
+    const m = hrefs[i].match(/\/view\/([a-z0-9]+)\/\1/);
+    if (m) codes.push(m[1]);
+  }
+  return codes;
+}
+
+// ─── dedup ───────────────────────────────────────────────────────────────
+
+async function findPendingOrderByAmount(page: Page, amount: number): Promise<string | null> {
+  const trackCodes = await collectRecentTrackCodes(page, 10);
+
+  for (const trackCode of trackCodes) {
     const { status, amount: orderAmount } = await getOrderStatus(page, trackCode);
     if (status !== 'Waiting Payment') continue;
 
-    // Order page amount format: "Rp 50,000" — strip non-digits, compare as int
     const orderNum = parseInt(orderAmount.replace(/[^\d]/g, ''), 10);
     if (orderNum === amount) return trackCode;
   }
   return null;
+}
+
+function parseIdrAmount(s: string): number {
+  return parseInt(s.replace(/[^\d]/g, ''), 10) || 0;
+}
+
+function enrichFromOrderStatus(result: DepositResult, order: OrderStatus): void {
+  if (!result.amount_to_transfer.includes('?') && !result.unique_code.includes('?')) return;
+
+  if (!order.total_pay.includes('?')) {
+    result.amount_to_transfer = order.total_pay;
+  }
+  const base = parseIdrAmount(order.amount);
+  const total = parseIdrAmount(order.total_pay);
+  if (total > base) {
+    result.unique_code = String(total - base);
+  }
 }
 
 // ─── public API ────────────────────────────────────────────────────────────
@@ -136,13 +149,16 @@ export async function createDeposit(page: Page, amount: number): Promise<Deposit
   // 0. Dedup — skip creation if a pending order with the same amount exists
   const existing = await findPendingOrderByAmount(page, amount);
   if (existing) {
-    // Re-extract payment details from the existing order's confirm page
     await page.goto(`${BASE_URL}user/my_orders/confirm_payment/${existing}/${existing}`, { timeout: 30_000 });
     await page.waitForTimeout(3_000);
     const pageText = await page.innerText('body');
     const result = extractPaymentDetails(await page.content(), pageText);
     result.track_code = existing;
     result.deduped = true;
+
+    const order = await getOrderStatus(page, existing);
+    enrichFromOrderStatus(result, order);
+
     console.log(`[deposit] dedup — returning existing order ${existing} for amount ${amount}`);
     return result;
   }
