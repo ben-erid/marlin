@@ -21,12 +21,18 @@ async function requireSession(req: Request, res: Response, next: NextFunction) {
 }
 
 // POST /api/deposit
-router.post('/', requireSession, async (req, res) => {
+// Amount validation before session check — payload errors shouldn't be masked by auth
+router.post('/',
+  (req, res, next) => {
+    const { amount } = req.body;
+    if (!amount || typeof amount !== 'number' || amount < 50_000) {
+      return res.status(400).json({ error: 'amount must be a number >= 50000' });
+    }
+    next();
+  },
+  requireSession,
+  async (req, res) => {
   const { amount } = req.body;
-
-  if (!amount || typeof amount !== 'number' || amount < 50_000) {
-    return res.status(400).json({ error: 'amount must be a number >= 50000' });
-  }
 
   try {
     const session = (req as SessionRequest).session;
