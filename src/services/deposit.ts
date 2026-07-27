@@ -203,6 +203,10 @@ export async function createDeposit(page: Page, amount: number): Promise<Deposit
   if (!orderId) throw new Error('Could not find order ID after deposit');
   result.track_code = orderId;
 
+  // 7. Enrich with order status to fill any missing values
+  const order = await getOrderStatus(page, orderId);
+  enrichFromOrderStatus(result, order);
+
   return result;
 }
 
